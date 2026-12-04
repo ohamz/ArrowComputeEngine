@@ -383,7 +383,28 @@
   (test "GroupBy over a Filter not ready comes back unchanged"
         '(GroupBy (Filter (Table (x (Extract (Doc "P") "x"))) (Greater x 1)) (Sum x))
         (boss-eval
-          (GroupBy (Filter (Table (x (Extract (Doc "P") "x"))) (Greater x 1)) (Sum x)))))
+          (GroupBy (Filter (Table (x (Extract (Doc "P") "x"))) (Greater x 1)) (Sum x))))
+
+  ;;; Only an int64 that names a table this engine holds becomes a table. (The REPL reads
+  ;;; small integers as narrower types, so these tests use integers that need 64 bits.)
+
+  (test "Table: an int64 column goes through ACE twice and comes back the same"
+        '(Table (a 10000000000 20000000000))
+        (boss-eval
+          (EvaluateInEngines
+            (List "Build/libArrowComputeEngine.so" "Build/libArrowComputeEngine.so")
+            (Table (a 10000000000 20000000000)))))
+
+  (test "Table not ready, with an int64 column, goes through ACE twice and comes back the same"
+        '(Table (a 10000000000) (b (Extract (Doc "P") "b")))
+        (boss-eval
+          (EvaluateInEngines
+            (List "Build/libArrowComputeEngine.so" "Build/libArrowComputeEngine.so")
+            (Table (a 10000000000) (b (Extract (Doc "P") "b"))))))
+
+  (test "An int64 that is not a table handle stays a number"
+        '(Foo 10000000000)
+        (boss-eval (Foo 10000000000))))
 
 (test-group "TPC-H inspired"
 

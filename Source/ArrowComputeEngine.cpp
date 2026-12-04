@@ -110,7 +110,10 @@ static struct {
       return ComplexExpression(boss::Symbol(ce.getHead()), {}, std::move(newDynamics),
                                std::move(clonedSpans));
     }
-    if(!std::holds_alternative<int64_t>(key))
+    // Only an int64 that is a key in intermediates is a table handle; any other value, int64
+    // included, is returned as it is.
+    auto const* handle = std::get_if<int64_t>(&key);
+    if(handle == nullptr || !intermediates.contains(static_cast<size_t>(*handle)))
       return key.clone(boss::expressions::CloneReason::EVALUATE_CONST_EXPRESSION);
     auto maybeTable = arrow::acero::DeclarationToTable(at(key), false);
     if(!maybeTable.ok())
