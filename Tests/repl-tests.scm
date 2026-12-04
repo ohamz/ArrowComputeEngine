@@ -357,6 +357,34 @@
 
 )
 
+(test-group "Inputs not ready"
+
+  ;;; An operator whose table input is not a table yet (here: a Table still waiting for a value
+  ;;; from another engine) comes back unchanged, so that a later engine or round can finish it.
+
+  (test "Table: a column holding an expression comes back unchanged"
+        '(Table (player "P") (rpg (Extract (Doc "P") "rpg")))
+        (boss-eval (Table (player "P") (rpg (Extract (Doc "P") "rpg")))))
+
+  (test "Filter: input table not ready comes back unchanged"
+        '(Filter (Table (player "P") (rpg (Extract (Doc "P") "rpg"))) (Greater rpg 10))
+        (boss-eval
+          (Filter (Table (player "P") (rpg (Extract (Doc "P") "rpg"))) (Greater rpg 10))))
+
+  (test "Filter: input that is not a table comes back unchanged"
+        '(Filter "not a table" (Greater rpg 10))
+        (boss-eval (Filter "not a table" (Greater rpg 10))))
+
+  (test "Join: one input not ready comes back unchanged, the other evaluated"
+        '(Join (Table (a 1 2)) (Table (b (Extract (Doc "P") "b"))) (Equal a b))
+        (boss-eval
+          (Join (Table (a 1 2)) (Table (b (Extract (Doc "P") "b"))) (Equal a b))))
+
+  (test "GroupBy over a Filter not ready comes back unchanged"
+        '(GroupBy (Filter (Table (x (Extract (Doc "P") "x"))) (Greater x 1)) (Sum x))
+        (boss-eval
+          (GroupBy (Filter (Table (x (Extract (Doc "P") "x"))) (Greater x 1)) (Sum x)))))
+
 (test-group "TPC-H inspired"
 
   ;; Q1-like: aggregate quantity by returnflag and linestatus, ordered for determinism

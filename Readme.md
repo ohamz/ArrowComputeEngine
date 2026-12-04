@@ -28,6 +28,8 @@ The engine was originally developed to support a **performance engineering cours
 | `Slice(table offset count)` | Fetch a contiguous slice of rows |
 | `ToStatus(table)` | Evaluate a pipeline and return `"OK"` rather than materialising the result (useful during profiling) |
 
+An operator whose table input is not a table yet is returned unchanged, with its arguments evaluated, so that another engine (or a later round) can finish it. This covers a `Table` with a value that is not a number, string or symbol, such as `(Table (rpg (Extract (Doc "P") "rpg")))`, and any operator whose table input is not a table produced by this engine.
+
 ---
 
 ## Dependencies

@@ -158,6 +158,41 @@ static struct {
 
 } intermediates;
 
+/// True for an int64 that names a table this engine holds.
+static bool isTableHandle(boss::Expression const& expression) {
+  auto const* key = std::get_if<int64_t>(&expression);
+  return key != nullptr && intermediates.intermediates.contains(static_cast<size_t>(*key));
+}
+
+/// Wraps an operator whose first tableInputs arguments must be tables. If one of them is not a
+/// table handle yet (for example a Table still waiting for a value from another engine), the
+/// operator is returned unchanged, with its evaluated arguments, so that a later engine or round
+/// can finish it.
+template <typename Operator>
+static auto whenTablesReady(Operator op, size_t tableInputs = 1) {
+  return [op = std::move(op), tableInputs](Symbol&& head, auto&& statics, auto&& dynamics,
+                                           auto&& spans) -> boss::Expression {
+    auto const count = std::min(tableInputs, dynamics.size());
+    if(!std::all_of(dynamics.begin(), dynamics.begin() + count, isTableHandle))
+      return ComplexExpression(std::move(head), std::move(statics), std::move(dynamics),
+                               std::move(spans));
+    return boss::Expression(op(std::move(statics), std::move(dynamics), std::move(spans)));
+  };
+}
+
+/// True if every value in the Table's columns is a number, string or symbol, i.e. not an
+/// expression another engine has yet to evaluate.
+static bool hasOnlyAtomicValues(boss::ExpressionArguments const& columns) {
+  return std::all_of(columns.begin(), columns.end(), [](auto const& column) {
+    auto const* complex = std::get_if<ComplexExpression>(&column);
+    return complex == nullptr ||
+           std::none_of(complex->getDynamicArguments().begin(),
+                        complex->getDynamicArguments().end(), [](auto const& value) {
+                          return std::holds_alternative<ComplexExpression>(value);
+                        });
+  });
+}
+
 static std::string toArrowName(std::string name) {
   std::transform(name.begin(), name.end(), name.begin(), ::tolower);
   static std::unordered_map<std::string, std::string> const aliases = {
@@ -348,14 +383,14 @@ static boss::Expression evaluate(boss::Expression&& e) {
   return std::move(e) //
          <"Slice"_(AnySequence_) >= Description("Fetch a contiguous slice of rows")>
              Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            return intermediates.put(Declaration::Sequence(
                {intermediates.at(dynamics.at(0)),
                 {"fetch", FetchNodeOptions(get<int>(dynamics.at(1)), get<int>(dynamics.at(2)))}}));
-         } < "OrderBy"_(AnySequence_) >=
+         }) < "OrderBy"_(AnySequence_) >=
          Description("Sort rows by one or more columns; wrap a column in (Desc "
                      "col) to sort descending") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto orderKeys = std::vector<compute::SortKey>();
            for(auto& it : get<ComplexExpression>(dynamics.at(1)).getDynamicArguments()) {
              auto* sym = std::get_if<Symbol>(&it);
@@ -372,26 +407,31 @@ static boss::Expression evaluate(boss::Expression&& e) {
            return intermediates.put(
                Declaration::Sequence({intermediates.at(dynamics.at(0)),
                                       {"order_by", OrderByNodeOptions(Ordering(orderKeys))}}));
-         } < "Join"_(AnySequence_) >=
+         }) < "Join"_(AnySequence_) >=
          Description("Hash join; (Equal lCol rCol) defines equi-join keys, "
                      "other predicates "
                      "become residual filters; colliding names get _l/_r "
                      "suffixes; no Equal "
                      "predicates degrades to O(n^2) cross-join") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) { return buildJoin(JoinType::INNER, dynamics); } <
+         whenTablesReady(
+             [](auto, auto dynamics, auto) { return buildJoin(JoinType::INNER, dynamics); }, 2) <
          "LeftJoin"_(AnySequence_) >=
          Description("Left outer hash join; same predicate syntax as Join") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) { return buildJoin(JoinType::LEFT_OUTER, dynamics); } <
+         whenTablesReady(
+             [](auto, auto dynamics, auto) { return buildJoin(JoinType::LEFT_OUTER, dynamics); },
+             2) <
          "AntiJoin"_(AnySequence_) >= Description("Left anti join: rows in left with no match in "
                                                   "right; same predicate syntax as Join") >
          Recurse(evaluate) >
-         [](auto, auto dynamics, auto) { return buildJoin(JoinType::LEFT_ANTI, dynamics); } <
+         whenTablesReady(
+             [](auto, auto dynamics, auto) { return buildJoin(JoinType::LEFT_ANTI, dynamics); },
+             2) <
          "Union"_(AnySequence_) >=
          Description("Concatenate two or more tables (bag union, like SQL UNION ALL); "
                      "schemas are unified across inputs, with columns absent from a "
                      "given input filled with nulls; rows appear in input order") >
          Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto tables = std::vector<std::shared_ptr<arrow::Table>>();
            for(auto& key : dynamics)
              tables.push_back(intermediates.getTable(intermediates.at(key)));
@@ -401,11 +441,11 @@ static boss::Expression evaluate(boss::Expression&& e) {
            if(!maybeTable.ok())
              return boss::Expression {maybeTable.status().ToStringWithoutContextLines()};
            return boss::Expression {intermediates.putTable(*maybeTable)};
-         } < "Name"_(AnySequence_) >=
+         }, SIZE_MAX) < "Name"_(AnySequence_) >=
          Description("Store a table under a named handle for later retrieval") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            return intermediates.name(std::move(dynamics.at(0)), get<boss::Symbol>(dynamics.at(1)));
-         } < "ByName"_(AnySequence_) >= Description("Retrieve a previously named table") >
+         }) < "ByName"_(AnySequence_) >= Description("Retrieve a previously named table") >
          Recurse(evaluate) >
          [](auto, auto dynamics, auto) {
            return intermediates.byName(get<boss::Symbol>(dynamics.at(0)));
@@ -413,18 +453,18 @@ static boss::Expression evaluate(boss::Expression&& e) {
          Description("Keep only rows where pred holds; supports And, Or, Not "
                      "and all Arrow "
                      "comparison/compute functions") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto columns = intermediates.columnNames(dynamics.at(0));
            return intermediates.put(Declaration::Sequence(
                {intermediates.at(dynamics.at(0)),
                 {"filter", FilterNodeOptions(toComputeExpression(dynamics.at(1), columns))}}));
-         } < "Project"_(AnySequence_) >=
+         }) < "Project"_(AnySequence_) >=
          Description("Select and rename columns; supports (As expr newName) "
                      "aliasing, (As (Int "
                      "col) newName)/(As (Bool col) newName) for type casts, "
                      "and arbitrary Arrow "
                      "compute functions in the expression") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto columns = intermediates.columnNames(dynamics.at(0));
            auto projections = std::vector<compute::Expression>();
            auto names = std::vector<std::string>();
@@ -451,11 +491,11 @@ static boss::Expression evaluate(boss::Expression&& e) {
            return intermediates.put(
                Declaration::Sequence({intermediates.at(dynamics.at(0)),
                                       {"project", ProjectNodeOptions(projections, names)}}));
-         } < "GroupBy"_(AnySequence_) >=
+         }) < "GroupBy"_(AnySequence_) >=
          Description("Aggregate a column (Sum, Mean, Max, CountAll, ...). "
                      "Without keys: global "
                      "aggregate; with keys: hash-aggregate") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto aggregates = std::vector<compute::Aggregate>();
            auto keys = std::vector<FieldRef>();
            auto i = 1u;
@@ -487,9 +527,9 @@ static boss::Expression evaluate(boss::Expression&& e) {
              return boss::Expression {intermediates.putTable(*maybeTable)};
            }
            return boss::Expression {intermediates.put(std::move(aggDecl))};
-         } < "Cumulate"_(AnySequence_) >=
+         }) < "Cumulate"_(AnySequence_) >=
          Description("Running (prefix) aggregate, e.g. cumulative sum") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto const& aggregationFunction = get<ComplexExpression>(dynamics.at(1));
            auto const aggregationAttribute =
                get<Symbol>(aggregationFunction.getDynamicArguments().at(0));
@@ -508,9 +548,9 @@ static boss::Expression evaluate(boss::Expression&& e) {
            if(!maybeTable.ok())
              return boss::Expression {maybeTable.status().ToStringWithoutContextLines()};
            return boss::Expression {intermediates.putTable(*maybeTable)};
-         } < "Pairwise"_(AnySequence_) >=
+         }) < "Pairwise"_(AnySequence_) >=
          Description("Sliding-window difference: out[i] = in[i+lag] - in[i]") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto options = compute::PairwiseOptions(get<int>(dynamics.at(3)));
            auto input = intermediates.getTable(intermediates.at(dynamics.at(0)));
            auto column = get<Symbol>(dynamics.at(2)).getName();
@@ -535,24 +575,24 @@ static boss::Expression evaluate(boss::Expression&& e) {
            if(!maybeTable.ok())
              return boss::Expression {maybeTable.status().ToStringWithoutContextLines()};
            return boss::Expression {intermediates.putTable(*maybeTable)};
-         } < "ToStatus"_(AnySequence_) >=
+         }) < "ToStatus"_(AnySequence_) >=
          Description("Evaluate a pipeline and return OK rather than "
                      "materialising the result") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            return DeclarationToStatus(intermediates.at(dynamics.at(0)), false).CodeAsString();
-         } < "Materialize"_(AnySequence_) >=
+         }) < "Materialize"_(AnySequence_) >=
          Description("Force materialisation of chunked Arrow arrays into a "
                      "single contiguous buffer") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto maybeTable =
                intermediates.getTable(intermediates.at(dynamics.at(0)))->CombineChunks();
            if(!maybeTable.ok())
              return boss::Expression {maybeTable.status().ToStringWithoutContextLines()};
            return boss::Expression {intermediates.putTable(*maybeTable)};
-         } < "Schema"_(AnySequence_) >=
+         }) < "Schema"_(AnySequence_) >=
          Description("Return a one-column table listing the column names of "
                      "table as symbols") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         whenTablesReady([](auto, auto dynamics, auto) {
            auto input = intermediates.getTable(intermediates.at(dynamics.at(0)));
            auto builder = arrow::StringBuilder {};
            for(auto i = 0; i < input->num_columns(); i++)
@@ -561,10 +601,13 @@ static boss::Expression evaluate(boss::Expression&& e) {
                arrow::schema({arrow::field("Columns", arrow::utf8(), true,
                                            arrow::key_value_metadata({"boss_type"}, {"symbol"}))}),
                {*builder.Finish()}));
-         } < "Table"_(AnySequence_) >=
+         }) < "Table"_(AnySequence_) >=
          Description("Construct an in-memory table from literal column "
                      "data; symbol values are stored as named nulls") > Recurse(evaluate) >
-         [](auto, auto dynamics, auto) {
+         [](auto&& statics, auto&& dynamics, auto&& spans) -> boss::Expression {
+           if(!hasOnlyAtomicValues(dynamics))
+             return ComplexExpression("Table"_, std::move(statics), std::move(dynamics),
+                                      std::move(spans));
            auto fields = std::vector<std::shared_ptr<arrow::Field>>();
            auto arrays = std::vector<std::shared_ptr<arrow::Array>>();
            for(auto& columnExpr : dynamics) {
