@@ -452,15 +452,15 @@ static boss::Expression evaluate(boss::Expression&& e) {
          Recurse(evaluate) >
          [](auto, auto dynamics, auto) {
            return intermediates.byName(get<boss::Symbol>(dynamics.at(0)));
-         } < "Then"_(Any_, Any_) >=
+         } < "WriteFact"_(Any_, Any_) >=
          Description("Evaluate write for its effect (such as a Name), then return only result; "
                      "comes back unchanged while write is not evaluated yet") >
          Recurse(evaluate) >
          [](auto&& statics, auto&& dynamics, auto&& spans) -> boss::Expression {
            // A write that is still an expression (for example a Name whose table is not ready)
-           // would be lost, so the Then waits for a later engine or round.
+           // would be lost, so the WriteFact waits for a later engine or round.
            if(std::holds_alternative<ComplexExpression>(dynamics.at(0)))
-             return ComplexExpression("Then"_, std::move(statics), std::move(dynamics),
+             return ComplexExpression("WriteFact"_, std::move(statics), std::move(dynamics),
                                       std::move(spans));
            return std::move(dynamics.at(1));
          } < "Filter"_(Any_, Any_) >=

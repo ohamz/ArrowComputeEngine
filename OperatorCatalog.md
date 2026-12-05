@@ -242,15 +242,15 @@ Stores `table` under the symbol `sym` in the engine's name registry and marks it
 
 Retrieves the table previously stored under `sym`. This lets the user express shared subplans as named bindings, turning a DAG edge into a tree reference.
 
-### `Then(write result)`
+### `WriteFact(write result)`
 
 Evaluates `write` for its effect, then returns only `result`. Lets an expression save a table and give back a value in one step, for example a value that is also added to a named table:
 
 ```scheme
-(Then (Name (Union (ByName Facts) (Table (subject "Okafor") (value "11.3"))) Facts) 11.3)
+(WriteFact (Name (Union (ByName Facts) (Table (subject "Okafor") (value "11.3"))) Facts) 11.3)
 ```
 
-While `write` is still an expression (for example a `Name` whose table input is not ready), `Then` comes back unchanged, so that a later engine or round can finish it.
+While `write` is still an expression (for example a `Name` whose table input is not ready), `WriteFact` comes back unchanged, so that a later engine or round can finish it.
 
 **Example — shared subplan:**
 

@@ -249,20 +249,20 @@
           (boss-eval (Name (Table (A 1 2 3)) testTable))
           (boss-eval (ByName testTable))))
 
-  ;;; Then
+  ;;; WriteFact
 
-  (test "Then: returns only the result"
+  (test "WriteFact: returns only the result"
         5
-        (boss-eval (Then (Name (Table (A 1 2)) thenTable) 5)))
+        (boss-eval (WriteFact (Name (Table (A 1 2)) factTable) 5)))
 
-  (test "Then: the write took effect"
+  (test "WriteFact: the write took effect"
         '(Table (A 1 2))
-        (boss-eval (ByName thenTable)))
+        (boss-eval (ByName factTable)))
 
-  (test "Then: a write that grows a named table, inside a larger expression"
+  (test "WriteFact: a write that grows a named table, inside a larger expression"
         '(List 7 (Table (A 1 2 3)))
-        (boss-eval (List (Then (Name (Union (ByName thenTable) (Table (A 3))) thenTable) 7)
-                         (ByName thenTable))))
+        (boss-eval (List (WriteFact (Name (Union (ByName factTable) (Table (A 3))) factTable) 7)
+                         (ByName factTable))))
 
   ;;; Join
 
@@ -417,9 +417,9 @@
             (List "Build/libArrowComputeEngine.so" "Build/libArrowComputeEngine.so")
             (Table (a 10000000000) (b (Extract (Doc "P") "b"))))))
 
-  (test "Then: a write that is not ready comes back unchanged"
-        '(Then (Name (Table (a (Extract "P" "a"))) notReady) 5)
-        (boss-eval (Then (Name (Table (a (Extract "P" "a"))) notReady) 5)))
+  (test "WriteFact: a write that is not ready comes back unchanged"
+        '(WriteFact (Name (Table (a (Extract "P" "a"))) notReady) 5)
+        (boss-eval (WriteFact (Name (Table (a (Extract "P" "a"))) notReady) 5)))
 
   (test "An int64 that is not a table handle stays a number"
         '(Foo 10000000000)
